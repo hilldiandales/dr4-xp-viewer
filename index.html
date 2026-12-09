@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR4 XP · metal-poor candidates</title>
+<link rel="stylesheet" href="app.css">
+<script>try { document.documentElement.dataset.theme = localStorage.getItem('mpv.theme') || 'light'; } catch (e) {}</script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">DR4 XP<span>metal-poor candidates</span></div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="ranked">Ranked</button>
+    <button data-tab="dec10">Dec 10 night</button>
+    <button data-tab="learn">Reading XP spectra</button>
+  </nav>
+  <div class="bar-r">
+    <span id="clock" class="tnum"></span>
+    <div class="seg" id="theme">
+      <button data-theme="light">Light</button><button data-theme="dark">Dark</button><button data-theme="red">Red</button>
+    </div>
+  </div>
+</header>
+<main id="app"></main>
+<div id="tip" role="tooltip"></div>
+<script src="vendor/d3.v7.min.js"></script>
+<script src="data/meta.js"></script>
+<script src="data/stars.js"></script>
+<script src="data/refs.js"></script>
+<script src="data/lessons.js"></script>
+<script src="data/gallery.js"></script>
+<script src="data/coeffs.js"></script>
+<script src="notes_config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
