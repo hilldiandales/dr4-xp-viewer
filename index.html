@@ -16,6 +16,7 @@
     <button data-tab="learn">Reading XP spectra</button>
   </nav>
   <div class="bar-r">
+    <button id="nightBtn" class="nightbtn tnum" data-tip="Night, observing window and S/N target"></button>
     <span id="clock" class="tnum"></span>
     <div class="seg" id="theme">
       <button data-theme="light">Light</button><button data-theme="dark">Dark</button><button data-theme="red">Red</button>
@@ -23,6 +24,7 @@
   </div>
 </header>
 <main id="app"></main>
+<div id="nightPop" class="npop" hidden></div>
 <div id="tip" role="tooltip"></div>
 <script src="vendor/d3.v7.min.js"></script>
 <script src="data/meta.js"></script>

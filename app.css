@@ -63,6 +63,21 @@ svg text { fill: var(--ink2); font-size: 11px; font-variant-numeric: tabular-num
 .tabs button.on { color: var(--ink); border-bottom-color: var(--ink); }
 .bar-r { margin-left: auto; display: flex; align-items: center; gap: 18px; color: var(--ink2); }
 #clock b { color: var(--ink); font-weight: 500; }
+.nightbtn { border: 1px solid var(--hair); border-radius: 5px; padding: 3px 10px; color: var(--ink2); font-size: 12px; white-space: nowrap; }
+.nightbtn:hover { color: var(--ink); border-color: var(--ink3); }
+.nightbtn b { color: var(--ink); font-weight: 500; }
+.npop { position: fixed; top: 44px; right: 20px; z-index: 50; width: 330px; padding: 12px 14px; background: var(--bg); border: 1px solid var(--hair); border-radius: 7px; box-shadow: 0 6px 24px rgba(0,0,0,.12); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+.npop[hidden] { display: none; }
+.npop .nhead { display: flex; align-items: center; gap: 6px; }
+.npop .nrow { display: grid; grid-template-columns: 104px 1fr; align-items: center; gap: 8px; }
+.npop .lab { color: var(--ink2); }
+.npop .ctl { display: flex; align-items: center; gap: 6px; }
+.npop input { border: 1px solid var(--hair); border-radius: 5px; padding: 3px 7px; outline: none; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.npop input:focus { border-color: var(--ink3); }
+.npop input[type=number] { width: 72px; }
+.npop .unit { color: var(--ink3); }
+.npop .seg button { white-space: nowrap; padding: 3px 9px; }
+.npop .nfoot { display: flex; justify-content: space-between; align-items: center; color: var(--ink3); font-size: 12px; border-top: 1px solid var(--hair); padding-top: 8px; margin-top: 2px; }
 .seg { display: inline-flex; border: 1px solid var(--hair); border-radius: 5px; overflow: hidden; flex: none; }
 .seg button { padding: 3px 10px; color: var(--ink2); font-size: 12px; }
 .seg button + button { border-left: 1px solid var(--hair); }

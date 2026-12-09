@@ -61,23 +61,96 @@
   document.addEventListener('focusout', tipHide);
 
   // ------------------------------------------------------------------------------------------------ night / airmass
-  const N = M.night, NG = N.lst.length;
-  const HG = d3.range(NG).map(i => N.h0 + i * N.dt);
-  const PHI = N.lat * Math.PI / 180;
-  function airmass(ra, dec) {
-    const d = dec * Math.PI / 180;
-    return N.lst.map(l => { const sa = Math.sin(PHI) * Math.sin(d) + Math.cos(PHI) * Math.cos(d) * Math.cos((l - ra) * Math.PI / 180); return sa > 0.05 ? 1 / sa : Infinity; });
+  // Computed in the browser from the night settings (date, start, length, S/N target). Sun and sidereal time use
+  // low-precision formulas (vs astropy for Dec 10: sun altitude within 0.01°, LST within 1 s).
+  const RAD = Math.PI / 180, SITE = { lat: M.night.lat, lon: M.night.lon };
+  const PHI = SITE.lat * RAD;
+  const N = { x_max: M.night.x_max || 2, dt: 2 / 60, lst: [], sun: [] };
+  let HG = [], NG = 0;
+  // start: 'twi' | 'mid' | h after local midnight; len: 'mid' | 'twi' | hours; end (h, optional) overrides len.
+  // Default = Dec 10 allocation: nautical twilight to 01:32 CLST (Carnegie's 04:32 UT handover, 4 min before the twilight midpoint).
+  const NDEF = { date: M.night.date, start: 'twi', len: 'mid', end: M.night.t_end, snr: M.snr_target };
+  const NS = (() => { try { return Object.assign({}, NDEF, JSON.parse(localStorage.getItem('mpv.night.v1') || '{}')); } catch (e) { return Object.assign({}, NDEF); } })();
+  function chileOffset(y, m, d) {        // continental Chile: UTC−3 from the first Sunday of September to the first Sunday of April
+    const firstSun = mo => 1 + (7 - new Date(Date.UTC(y, mo - 1, 1)).getUTCDay()) % 7;
+    const v = m * 100 + d;
+    return v >= 900 + firstSun(9) || v < 400 + firstSun(4) ? -3 : -4;
   }
-  const [NY, NM, ND] = N.date.split('-').map(Number);
-  const T0 = Date.UTC(NY, NM - 1, ND) - N.utc_off * 3.6e6;            // local midnight starting the night, in UTC ms
+  function sunLst(ms) {                  // [sun altitude (deg), local sidereal time (deg)] at Las Campanas
+    const n = ms / 864e5 + 2440587.5 - 2451545.0;
+    const L = 280.460 + 0.9856474 * n, g = (357.528 + 0.9856003 * n) * RAD;
+    const lam = (L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * RAD, eps = (23.439 - 4e-7 * n) * RAD;
+    const ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam)) / RAD, dec = Math.asin(Math.sin(eps) * Math.sin(lam));
+    const lst = (((280.46061837 + 360.98564736629 * n + SITE.lon) % 360) + 360) % 360;
+    return [Math.asin(Math.sin(PHI) * Math.sin(dec) + Math.cos(PHI) * Math.cos(dec) * Math.cos((lst - ra) * RAD)) / RAD, lst];
+  }
+  function computeNight() {
+    const [y, mo, d] = NS.date.split('-').map(Number);
+    N.date = NS.date; N.utc_off = chileOffset(y, mo, d); N.tz = N.utc_off === -3 ? 'CLST' : 'CLT';
+    N.T0 = Date.UTC(y, mo - 1, d) - N.utc_off * 3.6e6;                   // local midnight starting the night, in UTC ms
+    const dt = N.dt, at = t => sunLst(N.T0 + t * 3.6e6);
+    const hh = d3.range(14, 34 + dt / 2, dt), sun = hh.map(t => at(t)[0]);
+    const cross = (lev, down) => {                                       // first crossing of the sun altitude through lev
+      for (let i = 1; i < hh.length; i++) if (down ? sun[i - 1] >= lev && sun[i] < lev : sun[i - 1] < lev && sun[i] >= lev)
+        return hh[i - 1] + dt * (sun[i - 1] - lev) / (sun[i - 1] - sun[i]);
+      return down ? 18 : 30;
+    };
+    N.set = cross(-0.83, true); N.rise = cross(-0.83, false);
+    N.tw = [cross(-12, true), cross(-12, false)]; N.mid = (N.tw[0] + N.tw[1]) / 2;
+    N.t_start = NS.start === 'mid' ? N.mid : typeof NS.start === 'number' ? NS.start : N.tw[0];
+    N.t_end = ok(NS.end) ? NS.end : NS.len === 'mid' ? N.mid : NS.len === 'twi' ? N.tw[1] : N.t_start + Math.max(0, +NS.len || 0);
+    if (N.t_end < N.t_start) N.t_end = N.t_start;
+    N.snr = Math.max(1, +NS.snr || NDEF.snr);
+    const h0 = Math.floor(Math.min(N.set - 0.25, N.t_start) * 2) / 2, h1 = Math.min(h0 + 24, Math.ceil(Math.max(N.rise + 0.25, N.t_end) * 2) / 2);
+    HG = d3.range(Math.round((h1 - h0) / dt) + 1).map(i => h0 + i * dt); NG = HG.length;
+    const sl = HG.map(at); N.sun = sl.map(v => v[0]); N.lst = sl.map(v => v[1]);
+  }
+  function airmass(ra, dec) {
+    const d = dec * RAD;
+    return N.lst.map(l => { const sa = Math.sin(PHI) * Math.sin(d) + Math.cos(PHI) * Math.cos(d) * Math.cos((l - ra) * RAD); return sa > 0.05 ? 1 / sa : Infinity; });
+  }
+  function mikePlan(G, snr) {            // as emp_candidates_v2.mike_plan: exposures ≤ 1200 s, ≥ 300 s, in 50 s steps
+    const A = M.mike_a, t = 1200 * (snr / A) ** 2 * 10 ** (0.4 * (G - 15));
+    const n = Math.max(1, Math.ceil(t / 1200)), texp = Math.max(300, Math.ceil(t / n / 50) * 50), tot = n * texp;
+    return { n, texp, snr: Math.round(A * Math.sqrt(tot / 1200) * 10 ** (-0.2 * (G - 15))), wall_h: (tot / 60 + 3 + (n - 1)) / 60 };
+  }
+  function obsOf(s) {                    // longest stretch at X < x_max inside the window; fits; best slot (lowest mean airmass)
+    const X = airmass(s.ra, s.dec), dt = N.dt, t0 = N.t_start, t1 = N.t_end;
+    let best = 0, w0 = null, w1 = null, run0 = -1;
+    for (let j = 0; j <= NG; j++) {
+      const o = j < NG && HG[j] >= t0 - 1e-6 && HG[j] <= t1 + 1e-6 && X[j] < N.x_max;
+      if (o && run0 < 0) run0 = j;
+      else if (!o && run0 >= 0) { if (j - run0 > best) { best = j - run0; w0 = HG[run0]; w1 = Math.min(HG[j - 1] + dt, t1); } run0 = -1; }
+    }
+    const plan = ok(s.G) ? mikePlan(s.G, N.snr) : null, wall = plan ? plan.wall_h : NaN;
+    const win = best ? Math.max(0, w1 - w0) : 0, fits = ok(wall) && win >= wall;
+    let slot = [null, null], sx = null;
+    if (fits) {
+      const n = Math.max(1, Math.ceil(wall / dt)), P = [0];
+      for (let j = 0; j < NG; j++) P.push(P[j] + Math.min(X[j], 99));
+      for (let j = 0; j < NG; j++) {
+        if (HG[j] < w0 - 1e-6 || HG[j] + wall > w1 + 1e-6) continue;
+        const mx = (P[Math.min(NG, j + n)] - P[j]) / (Math.min(NG, j + n) - j);
+        if (sx == null || mx < sx) { sx = mx; slot = [HG[j], HG[j] + wall]; }
+      }
+    }
+    const ha0 = (((N.lst[0] - s.ra + 180) % 360) + 360) % 360 - 180;     // deg; transit when HA = 0
+    let tr = HG[0] - ha0 / 15 / 1.0027379;
+    while (tr < N.mid - 12) tr += 23.9345; while (tr > N.mid + 12) tr -= 23.9345;
+    return { fits, win: [w0, w1], win_h: win, slot, slot_X: sx, transit: tr, wall_h: wall, plan };
+  }
+  const nightDay = (k = 0) => { const [y, mo, d] = N.date.split('-').map(Number); return new Date(Date.UTC(y, mo - 1, d + k)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }); };
+  const nightName = () => nightDay(0);
+  const nightSpan = () => { const a = nightDay(0), b = nightDay(1); return a.split(' ')[0] === b.split(' ')[0] ? `${a}–${b.split(' ')[1]}` : `${a}–${b}`; };
   const T_OVR = new URLSearchParams(location.search).get('t');          // ?t=23.5 simulates the clock (h after local midnight)
-  const nowH = () => T_OVR != null ? +T_OVR : (Date.now() - T0) / 3.6e6;
+  const nowH = () => T_OVR != null ? +T_OVR : (Date.now() - N.T0) / 3.6e6;
   const inNight = t => t >= HG[0] && t <= HG[NG - 1];
   const utOf = t => t - N.utc_off;
   function clock() {
     const t = nowH();
-    $('#clock').innerHTML = `CLST <b>${hm(t)}</b> &nbsp;UT <b>${hm(utOf(t))}</b>` + (T_OVR != null ? ' &nbsp;(simulated)' : '');
+    $('#clock').innerHTML = `${N.tz} <b>${hm(t)}</b> &nbsp;UT <b>${hm(utOf(t))}</b>` + (T_OVR != null ? ' &nbsp;(simulated)' : '');
   }
+  computeNight();
 
   // ------------------------------------------------------------------------------------------------ state + notes
   const store = {
@@ -174,7 +247,14 @@
     return d.toDateString() === now.toDateString() ? hmTxt : `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${hmTxt}`;
   }
   const RANKED = STARS.slice().sort((a, b) => a.sci - b.sci);
-  const DEC10 = STARS.filter(s => s.d10 != null).sort((a, b) => a.d10 - b.d10);
+  let DEC10 = [];
+  function recompute() {                 // per-star observability + night ranks for the current settings
+    computeNight();
+    for (const s of STARS) s.obs = obsOf(s);
+    let k = 0; for (const s of RANKED) s.d10 = s.obs.fits ? ++k : null;
+    DEC10 = RANKED.filter(s => s.obs.fits);
+  }
+  recompute();
   const SCI_TABS = ['kiel', 'knn', 'cmd', 'toomre'];
   const S = Object.assign({ tab: 'ranked', sel: { ranked: RANKED[0].id, dec10: (DEC10[0] || RANKED[0]).id },
     lesson: 'anatomy', view: [350, 560], ctx: 'kiel', tf: ['A', 'B', 'C', '-'], collapsed: false,
@@ -185,7 +265,7 @@
   const saveState = () => store.set('mpv.state.v2', { tab: S.tab, sel: S.sel, lesson: S.lesson, view: S.view, ctx: S.ctx, tf: S.tf, collapsed: S.collapsed, gal: S.gal });
 
   function exportNotes() {
-    const rows = [['dr4_source_id', 'short_id', 'sci_rank', 'dec10_rank', 'ra', 'dec', 'G', 'name', 'tier', 'status', 'note', 'updated_utc']];
+    const rows = [['dr4_source_id', 'short_id', 'sci_rank', `night_rank_${N.date}`, 'ra', 'dec', 'G', 'name', 'tier', 'status', 'note', 'updated_utc']];
     for (const s of RANKED) for (const n of BYSTAR.get(s.id) || [])
       rows.push([s.id, short(s), s.sci, s.d10 ?? '', s.ra, s.dec, s.G ?? '', n.name, n.tier || '', n.status || '', (n.note || '').replace(/\s+/g, ' '), new Date(rowT(n)).toISOString()]);
     const csv = rows.map(r => r.map(v => /[",]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\n');
@@ -232,7 +312,7 @@
   }
   const levelOf = a => a.some(x => x.st === 'bad') ? 'bad' : a.length ? 'warn' : 'good';
   const ALERTS = new Map(STARS.map(s => [s.id, alertsOf(s)]));
-  const noObsText = s => s.obs.win_h > 0 ? `Needs ${num(s.obs.wall_h, 1)} h at airmass < 2; the longest window is ${num(s.obs.win_h, 1)} h.` : 'Never below airmass 2 during the allocation.';
+  const noObsText = s => N.t_end <= N.t_start ? 'The observing window is empty.' : s.obs.win_h > 0 ? `Needs ${num(s.obs.wall_h, 1)} h at airmass < 2; the longest window is ${num(s.obs.win_h, 1)} h.` : `Never below airmass 2 between ${hm(N.t_start)} and ${hm(N.t_end)}.`;
 
   // ------------------------------------------------------------------------------------------------ spectrum chart
   const BANDS_STAR = [[385, 405, 'Ca II H&K'], [425, 435, 'CH G band'], [481, 491, 'Hβ'], [500, 550, 'normalization', 2]];
@@ -495,7 +575,8 @@
     svg.append('rect').attr('x', x(HG[0])).attr('width', x(N.t_start) - x(HG[0])).attr('y', m.t).attr('height', H - m.b - m.t).attr('fill', pl);
     svg.append('rect').attr('x', x(N.t_end)).attr('width', x(HG[NG - 1]) - x(N.t_end)).attr('y', m.t).attr('height', H - m.b - m.t).attr('fill', pl);
     if (s.obs.fits) svg.append('rect').attr('x', x(s.obs.slot[0])).attr('width', x(s.obs.slot[1]) - x(s.obs.slot[0])).attr('y', m.t).attr('height', H - m.b - m.t).attr('fill', css('--win'));
-    axes(svg, x, y, W, H, m, { ny: 4, fy: t => t.toFixed(1), nx: 6, fx: t => pad(Math.round(t) % 24), xl: `Local time (CLST), night of Dec ${ND}–${ND + 1}` });
+    axes(svg, x, y, W, H, m, { ny: 4, fy: t => t.toFixed(1), nx: 6, fx: t => pad(Math.round(t) % 24), xl: `Local time (${N.tz}), night of ${nightSpan()}` });
+    for (const tw of N.tw) svg.append('line').attr('x1', x(tw)).attr('x2', x(tw)).attr('y1', m.t).attr('y2', H - m.b).attr('stroke', css('--axis')).attr('stroke-dasharray', '1 3');
     svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y(N.x_max)).attr('y2', y(N.x_max)).attr('stroke', s.obs.fits ? css('--axis') : css('--bad')).attr('stroke-dasharray', s.obs.fits ? null : '4 3');
     const pts = HG.map((t, i) => [t, X[i]]);
     const ln = d3.line().defined(p => p[1] < 3.05).x(p => x(p[0])).y(p => y(Math.min(p[1], 3.05)));
@@ -516,7 +597,7 @@
         vl.attr('x1', x(HG[i])).attr('x2', x(HG[i])).style('display', null);
         const xa = X[i], alt = isFinite(xa) ? Math.asin(1 / xa) * 180 / Math.PI : NaN;
         const inA = HG[i] >= N.t_start && HG[i] <= N.t_end;
-        tipShow(`<div class="tt-h">CLST ${hm(HG[i])} · UT ${hm(utOf(HG[i]))}</div>${isFinite(xa) ? `Airmass <b>${xa.toFixed(2)}</b> · altitude ${alt.toFixed(0)}°` : 'below 3° altitude'}${inA ? '' : '<br><span style="color:var(--ink3)">outside the allocation</span>'}`, e.clientX, e.clientY);
+        tipShow(`<div class="tt-h">${N.tz} ${hm(HG[i])} · UT ${hm(utOf(HG[i]))}</div>${isFinite(xa) ? `Airmass <b>${xa.toFixed(2)}</b> · altitude ${alt.toFixed(0)}°` : 'below 3° altitude'}${inA ? '' : '<br><span style="color:var(--ink3)">outside the observing window</span>'}`, e.clientX, e.clientY);
       })
       .on('pointerleave', () => { vl.style('display', 'none'); tipHide(); });
   }
@@ -801,18 +882,19 @@
   const TXT = {
     spec: 'Gaia DR4 XP spectrum sampled with GaiaXPy, normalized to the median flux at 500–550 nm. Shaded: ±1σ (diagonal errors only; neighboring wavelengths are strongly correlated). Colored lines: high-resolution reference stars (not carbon-enhanced) with similar Teff, log g and E(B−V). The lower panel shows (star − reference)/σ for the two references that bracket the model [Fe/H]. Drag or scroll to zoom; double-click to reset.',
     sky: 'Legacy Survey DR10 (DR9 if no DR10) g, r, z image, 30″ × 30″ (±15″), north up, east left. The MIKE slit is 0.7″ wide and 5″ long. Yellow circles: Gaia DR4 sources with ΔG < 6 (label = ΔG). "Live" loads the interactive Legacy viewer at the same scale (needs network; scroll to zoom, drag to pan).',
-    tonight: `Airmass at Las Campanas on the night of Dec ${ND}–${ND + 1}. Gray: outside the allocation (end of nautical twilight to ${hm(N.t_end)} CLST, when MIKE passes to the second half of the night). Thick line: airmass < 2 inside the allocation. Blue: best slot for the full MIKE exposure. Red line: now. Add ?t=23.5 to the URL to simulate the clock.`,
+    get tonight() { return `Airmass at Las Campanas on the night of ${nightSpan()}. Gray: outside the observing window (${hm(N.t_start)}–${hm(N.t_end)} ${N.tz}; change it with the night button at the top right). Dotted: nautical twilight. Thick line: airmass < 2 inside the window. Blue: best slot for the full MIKE exposure at S/N ${N.snr}. Red line: now. Add ?t=23.5 to the URL to simulate the clock.`; },
     est: 'Top: probability that [Fe/H] is below each threshold, from Stage 1 (one classifier per threshold) and TabICL. Rows: point estimates with 16–84% or ±1σ bars. Our models were never trained on these stars. "≤" marks a value at a model floor.',
     knn: 'The 30 labeled stars most similar to this one in Stage 1 P(<−3), Teff, log g, G and E(B−V), with out-of-fold scores. The fraction below −3 is an empirical purity estimate for stars that look like this one.',
     kiel: 'Background: labeled training stars (gray: [Fe/H] > −1.5; blue, darker = lower [Fe/H], down to −3.5). Star: Stage 0 Teff and log g from the XP spectrum. Square: AllTheStars v0.2B. Lines: BaSTI 12 Gyr isochrones at [Fe/H] −3.2 (solid) and −2.5 (dashed).',
     cmd: 'Color–magnitude diagram. Star: dereddened BP−RP and absolute magnitude (DR4 parallax if S/N > 5, else Bailer-Jones distance). Open blue circle: observed BP−RP before the reddening correction. Open gray circle: M_G implied by the model log g for a 0.8 M☉ star. A large ΔM_G flags a wrong log g or distance. Isochrones as in the Kiel panel.',
     toomre: 'Toomre diagram (McMillan17 potential). Dots: Monte Carlo over distance, proper motion and DR4 RV. Without an RV, the curve tracks RV from −400 to +400 km/s. Background: DR3 Stage 1 EMP stars with Gaia RVs. Arcs: 100 and 180 km/s from the local standard of rest.',
-    exp: `Exposure for S/N ${M.snr_target} per pixel at 4000 Å from Gaia G: S/N = ${M.mike_a} √(t / 1200 s) · 10^(−0.2 (G − 15)), fitted on 18 MIKE stars (0.7″ slit, 2×2 binning, slow readout); scatter about ±25%. Wall time adds ~3 min acquisition and 1 min per extra readout.`,
+    get exp() { return `Exposure for S/N ${N.snr} per pixel at 4000 Å from Gaia G: S/N = ${M.mike_a} √(t / 1200 s) · 10^(−0.2 (G − 15)), fitted on 18 MIKE stars (0.7″ slit, 2×2 binning, slow readout); scatter about ±25%. Wall time adds ~3 min acquisition and 1 min per extra readout. Set the S/N target with the night button at the top right.`; },
   };
 
   let chart = null;
   function renderStarTab() {
     const mode = S.tab, list = mode === 'dec10' ? DEC10 : RANKED;
+    if (!list.length) { $('#app').innerHTML = ''; $('#app').append(h('div', { class: 'empty' }, `No star fits between ${hm(N.t_start)} and ${hm(N.t_end)} ${N.tz} on ${nightName()} at S/N ${N.snr}. Change the night settings at the top right.`)); return; }
     if (!BYID.has(S.sel[mode]) || (mode === 'dec10' && BYID.get(S.sel[mode]).d10 == null)) S.sel[mode] = list[0].id;
     const app = $('#app'); app.innerHTML = '';
     const L = h('aside', { class: 'list' }), C = h('section', { class: 'content' }), R = h('aside', { class: 'side' });
@@ -828,8 +910,8 @@
         e.currentTarget.classList.toggle('on'); saveState(); fillRows();
       } }, t === '-' ? '–' : t)), h('span', { class: 'sp' }),
       info(mode === 'dec10'
-        ? `Stars whose full MIKE exposure fits in one stretch at airmass < 2 inside the allocation, in science order. Bar: airmass < 2 window (light) and best slot (dark), ${hm(N.t_start)}–${hm(N.t_end)} CLST. Dot: worst alert (red, amber, green).` + (M.d10_unpaged.length ? ` ${M.d10_unpaged.length} stars in this top 100 have no page (science ranks ${M.d10_unpaged.join(', ')}), so ranks have gaps.` : '')
-        : `All ${STARS.length} stars in science order (mean percentile of the Stage 1, Stage 2, TabICL and carbon-network scores among ${M.n_pool.toLocaleString('en')} new candidates; ignores observability). Dot: worst alert (red, amber, green). Red ✕: not observable on Dec 10. Tier, ✓ and ✎ come from the notes panel: the most recent tier anyone set, ✓ if anyone marked the star observed, ✎ if it has written notes.`));
+        ? `Stars whose full MIKE exposure (S/N ${N.snr} at 4000 Å) fits in one stretch at airmass < 2 between ${hm(N.t_start)} and ${hm(N.t_end)} ${N.tz} on ${nightName()}, in science order. Bar: airmass < 2 window (light) and best slot (dark). Dot: worst alert (red, amber, green). Change the night, window or S/N with the night button at the top right.`
+        : `All ${STARS.length} stars in science order (mean percentile of the Stage 1, Stage 2, TabICL and carbon-network scores among ${M.n_pool.toLocaleString('en')} new candidates; ignores observability). Dot: worst alert (red, amber, green). Red ✕: not observable on ${nightName()} (night settings at the top right). Tier, ✓ and ✎ come from the notes panel: the most recent tier anyone set, ✓ if anyone marked the star observed, ✎ if it has written notes.`));
     const rows = h('div', { class: 'rows' });
     const foot = h('div', { class: 'list-foot' }, h('span', { id: 'nrows' }));
     L.append(h('div', { class: 'list-head' }, h('div', { class: 'lh-top' }, q, h('button', { class: 'fold', onclick: fold, tip: 'Hide the list ( [ )' }, '‹')), chips), rows, foot,
@@ -850,7 +932,7 @@
         const r1 = h('div', { class: 'r1' }, short(s), g.tier ? h('span', { class: 'badge', tip: `Tier ${g.tier} (${esc(g.tierBy)})` }, g.tier) : null, mk, pen);
         const r2 = h('div', { class: 'r2' }, `G ${num(s.G, 1)} · [Fe/H] ${num(fehOf(s))}`);
         const dot = h('span', { class: 'dot ' + lv, tip: al.length ? al.map(a => `<span class="dot ${a.st}"></span> ${a.k}`).join('<br>') : 'No alerts' });
-        const rr = h('div', { class: 'rr' }, !s.obs.fits ? h('span', { class: 'noobs', tip: 'Not observable on Dec 10' }, '✕') : null, dot);
+        const rr = h('div', { class: 'rr' }, !s.obs.fits ? h('span', { class: 'noobs', tip: `Not observable on ${nightName()}` }, '✕') : null, dot);
         rows.append(h('div', { class: 'row' + (s.id === S.sel[mode] ? ' on' : '') + (stat ? ' done' : ''), 'data-id': s.id, onclick: () => select(s.id) },
           h('span', { class: 'rk' }, mode === 'dec10' ? s.d10 : s.sci), h('div', null, r1, r2, mode === 'dec10' ? h('div', { class: 'r3', tip: `Airmass < 2 ${hm(s.obs.win[0])}–${hm(s.obs.win[1])} · best slot ${hm(s.obs.slot[0])}–${hm(s.obs.slot[1])}` }, microTimeline(s)) : null), rr));
       }
@@ -879,8 +961,8 @@
         h('h1', null, short(s), h('span', { class: 'mono' }, `Gaia DR4 ${s.id}`), cp),
         h('div', { class: 'sub', html: `<b>${raHMS(s.ra)}</b> &nbsp;<b>${decDMS(s.dec)}</b> &nbsp;·&nbsp; G <b>${num(s.G)}</b>` })),
       h('div', { class: 'rhs' },
-        h('div', { html: `Rank <b>${s.sci}</b> of ${M.n_pool.toLocaleString('en')}` + (s.d10 ? ` · Dec 10 <b>#${s.d10}</b>` : '') }),
-        s.obs.fits ? null : h('span', { class: 'pill-bad', tip: noObsText(s) }, '✕ Not observable Dec 10'))));
+        h('div', { html: `Rank <b>${s.sci}</b> of ${M.n_pool.toLocaleString('en')}` + (s.d10 ? ` · ${nightName()} <b>#${s.d10}</b>` : '') }),
+        s.obs.fits ? null : h('span', { class: 'pill-bad', tip: noObsText(s) }, `✕ Not observable ${nightName()}`))));
     // ---- spectrum (no title: the legend names the lines)
     const card = h('div', { class: 'card flat' });
     const legend = h('div', { class: 'legend' });
@@ -924,9 +1006,9 @@
     const o = s.obs;
     const cap = o.fits
       ? h('div', { class: 'caption', html: `Best slot <b>${hm(o.slot[0])}–${hm(o.slot[1])}</b> at airmass ${num(o.slot_X)} · ${num(o.wall_h, 1)} h exposure<br>Airmass < 2 from ${hm(o.win[0])} to ${hm(o.win[1])} · transit ${hm(o.transit)}` })
-      : h('div', { class: 'banner bad', html: `<span>✕</span><span><b>Not observable on Dec ${ND}.</b> ${noObsText(s)}</span>` });
+      : h('div', { class: 'banner bad', html: `<span>✕</span><span><b>Not observable on ${nightName()}.</b> ${noObsText(s)}</span>` });
     const rowObs = h('div', { class: 'grid2' },
-      h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, `Airmass on Dec ${ND}`), info(TXT.tonight)), ton, cap),
+      h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, `Airmass on ${nightName()}`), info(TXT.tonight)), ton, cap),
       h('div', { class: 'card' }, h('div', { class: 'card-h nw' }, h('h2', null, 'Sky'), info(TXT.sky), h('span', { class: 'sp' }), h('div', { class: 'seg' }, imgBtn, liveBtn)), sky));
     // ---- row 2: estimates | science (above observability, user 12-09)
     const est = h('div'), ctx = h('div');
@@ -1019,7 +1101,7 @@
     const al = ALERTS.get(s.id);
     const as = h('div', { class: 'sec alerts' });
     as.append(sec('Alerts', 'Checks on the Gaia source and the model inputs. Red: likely problem. Amber: worth a look. Thresholds as in the v2 candidate pages.', h('span', { class: 'aux' }, al.length ? `${al.length} flagged` : '')));
-    if (!s.obs.fits) as.append(h('div', { class: 'big' }, h('b', null, `✕ Not observable on Dec ${ND}`), h('span', null, noObsText(s))));
+    if (!s.obs.fits) as.append(h('div', { class: 'big' }, h('b', null, `✕ Not observable on ${nightName()}`), h('span', null, noObsText(s))));
     const body = h('div');
     const draw = all => {
       body.innerHTML = '';
@@ -1447,6 +1529,47 @@
       h('div', { class: 'hint', style: 'margin-top:8px' }, 'Check boxes choose which stars are drawn. Click a row to select it.')));
     drawTable();
   }
+
+  // ------------------------------------------------------------------------------------------------ night settings
+  const NBTN = $('#nightBtn'), NPOP = $('#nightPop');
+  function nightLabels() {
+    NBTN.innerHTML = `${nightName()} <b>${hm(N.t_start)}–${hm(N.t_end)}</b> · S/N <b>${N.snr}</b>`;
+    $('#tabs [data-tab="dec10"]').textContent = `${nightName()} night`;
+  }
+  function applyNight(patch) {
+    Object.assign(NS, patch);
+    try { localStorage.setItem('mpv.night.v1', JSON.stringify(NS)); } catch (e) { /* private mode */ }
+    recompute(); nightLabels(); fillNightPop(); clock(); render();
+  }
+  function fillNightPop() {
+    NPOP.innerHTML = '';
+    const preset = ok(NS.end) ? '' : NS.start === 'twi' && NS.len === 'twi' ? 'full' : NS.start === 'twi' && NS.len === 'mid' ? 'first' : NS.start === 'mid' && NS.len === 'twi' ? 'second' : '';
+    const date = h('input', { type: 'date', value: N.date, onchange: e => { if (/^\d{4}-\d\d-\d\d$/.test(e.target.value)) applyNight({ date: e.target.value, end: null }); } });
+    const start = h('input', { type: 'time', step: 60, value: hm(N.t_start), onchange: e => {
+      const [H, Mi] = e.target.value.split(':').map(Number); if (!ok(H) || !ok(Mi)) return;
+      let t = H + Mi / 60; if (t < 12) t += 24;                            // after midnight = next morning
+      applyNight({ start: t, len: NS.len === 'mid' || NS.len === 'twi' ? NS.len : +NS.len });
+    } });
+    const len = h('input', { type: 'number', min: 0, max: 14, step: 0.25, value: (N.t_end - N.t_start).toFixed(2), onchange: e => { const v = +e.target.value; if (ok(v) && v >= 0) applyNight({ len: Math.min(14, v), end: null }); } });
+    const snr = h('input', { type: 'number', min: 5, max: 300, step: 5, value: N.snr, onchange: e => { const v = +e.target.value; if (ok(v) && v >= 1) applyNight({ snr: Math.round(v) }); } });
+    const seg = h('div', { class: 'seg' }, ...[['full', 'Full', { start: 'twi', len: 'twi' }], ['first', '1st half', { start: 'twi', len: 'mid' }], ['second', '2nd half', { start: 'mid', len: 'twi' }]]
+      .map(([k, lab, p]) => h('button', { class: preset === k ? 'on' : '', onclick: () => applyNight(Object.assign({ end: null }, p)) }, lab)));
+    const row = (lab, ...c) => h('label', { class: 'nrow' }, h('span', { class: 'lab' }, lab), h('span', { class: 'ctl' }, ...c));
+    NPOP.append(
+      h('div', { class: 'nhead' }, h('b', null, 'Night'), info(`Las Campanas, Chile local time (${N.tz}, UT${N.utc_off}). The window (start + length) and the S/N target set the exposure plan, “fits”, the night list and its ranks, and the airmass charts. Halves split at the midpoint between the nautical twilights (sun 12° down); Carnegie’s split can differ by a few minutes (Dec 10: 01:32, the default). Exposures: S/N per pixel at 4000 Å from Gaia G (see “Observing with MIKE”). Saved in this browser only.`)),
+      row('Date (evening)', date),
+      row('Start', start),
+      row('Length', len, h('span', { class: 'unit' }, 'h')),
+      h('div', { class: 'nrow' }, h('span', { class: 'lab' }), seg),
+      row('S/N at 4000 Å', snr),
+      h('div', { class: 'nfoot' }, h('span', null, `Twilight ${hm(N.tw[0])}–${hm(N.tw[1])} · ${DEC10.length} stars fit`),
+        h('button', { class: 'link', onclick: () => applyNight(Object.assign({}, NDEF)) }, 'Reset')));
+  }
+  NPOP.addEventListener('click', e => e.stopPropagation());     // presets rebuild the panel, so the clicked node is gone by the time the document sees it
+  NBTN.addEventListener('click', e => { e.stopPropagation(); NPOP.hidden = !NPOP.hidden; if (!NPOP.hidden) fillNightPop(); });
+  document.addEventListener('click', e => { if (!NPOP.hidden && !NPOP.contains(e.target) && e.target !== NBTN && !NBTN.contains(e.target)) NPOP.hidden = true; });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') NPOP.hidden = true; });
+  nightLabels();
 
   // ------------------------------------------------------------------------------------------------ routing, keys, theme
   function setHash() {
