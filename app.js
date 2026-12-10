@@ -566,7 +566,7 @@
 
   function drawAirmass(el, s, H0) {
     el.innerHTML = '';
-    const m = { l: 34, r: 8, t: 12, b: 30 };
+    const m = { l: 34, r: 44, t: 12, b: 30 };
     const { svg, W, H } = frame(el, H0 || 220, m);
     const x = d3.scaleLinear().domain([HG[0], HG[NG - 1]]).range([m.l, W - m.r]);
     const y = d3.scaleLinear().domain([3, 1]).range([H - m.b, m.t]);
@@ -576,6 +576,13 @@
     svg.append('rect').attr('x', x(N.t_end)).attr('width', x(HG[NG - 1]) - x(N.t_end)).attr('y', m.t).attr('height', H - m.b - m.t).attr('fill', pl);
     if (s.obs.fits) svg.append('rect').attr('x', x(s.obs.slot[0])).attr('width', x(s.obs.slot[1]) - x(s.obs.slot[0])).attr('y', m.t).attr('height', H - m.b - m.t).attr('fill', css('--win'));
     axes(svg, x, y, W, H, m, { ny: 4, fy: t => t.toFixed(1), nx: 6, fx: t => pad(Math.round(t) % 24), xl: `Local time (${N.tz}), night of ${nightSpan()}` });
+    svg.append('line').attr('x1', W - m.r).attr('x2', W - m.r).attr('y1', m.t).attr('y2', H - m.b).attr('stroke', css('--axis'));
+    for (const ev of [20, 30, 40, 60, 90]) {             // right axis: elevation, X = 1 / sin(el) (as airmass())
+      const yy = y(1 / Math.sin(ev * RAD));
+      svg.append('line').attr('x1', W - m.r).attr('x2', W - m.r + 3).attr('y1', yy).attr('y2', yy).attr('stroke', css('--axis'));
+      svg.append('text').attr('x', W - m.r + 6).attr('y', yy + 4).text(`${ev}°`);
+    }
+    svg.append('text').attr('transform', `translate(${W - 6},${(m.t + H - m.b) / 2}) rotate(90)`).attr('text-anchor', 'middle').text('Elevation');
     for (const tw of N.tw) svg.append('line').attr('x1', x(tw)).attr('x2', x(tw)).attr('y1', m.t).attr('y2', H - m.b).attr('stroke', css('--axis')).attr('stroke-dasharray', '1 3');
     svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y(N.x_max)).attr('y2', y(N.x_max)).attr('stroke', s.obs.fits ? css('--axis') : css('--bad')).attr('stroke-dasharray', s.obs.fits ? null : '4 3');
     const pts = HG.map((t, i) => [t, X[i]]);
@@ -597,7 +604,7 @@
         vl.attr('x1', x(HG[i])).attr('x2', x(HG[i])).style('display', null);
         const xa = X[i], alt = isFinite(xa) ? Math.asin(1 / xa) * 180 / Math.PI : NaN;
         const inA = HG[i] >= N.t_start && HG[i] <= N.t_end;
-        tipShow(`<div class="tt-h">${N.tz} ${hm(HG[i])} · UT ${hm(utOf(HG[i]))}</div>${isFinite(xa) ? `Airmass <b>${xa.toFixed(2)}</b> · altitude ${alt.toFixed(0)}°` : 'below 3° altitude'}${inA ? '' : '<br><span style="color:var(--ink3)">outside the observing window</span>'}`, e.clientX, e.clientY);
+        tipShow(`<div class="tt-h">${N.tz} ${hm(HG[i])} · UT ${hm(utOf(HG[i]))}</div>${isFinite(xa) ? `Airmass <b>${xa.toFixed(2)}</b> · elevation ${alt.toFixed(0)}°` : 'below 3° elevation'}${inA ? '' : '<br><span style="color:var(--ink3)">outside the observing window</span>'}`, e.clientX, e.clientY);
       })
       .on('pointerleave', () => { vl.style('display', 'none'); tipHide(); });
   }
@@ -882,7 +889,7 @@
   const TXT = {
     spec: 'Gaia DR4 XP spectrum sampled with GaiaXPy, normalized to the median flux at 500–550 nm. Shaded: ±1σ (diagonal errors only; neighboring wavelengths are strongly correlated). Colored lines: high-resolution reference stars (not carbon-enhanced) with similar Teff, log g and E(B−V). The lower panel shows (star − reference)/σ for the two references that bracket the model [Fe/H]. Drag or scroll to zoom; double-click to reset.',
     sky: 'Legacy Survey DR10 (DR9 if no DR10) g, r, z image, 30″ × 30″ (±15″), north up, east left. The MIKE slit is 0.7″ wide and 5″ long. Yellow circles: Gaia DR4 sources with ΔG < 6 (label = ΔG). "Live" loads the interactive Legacy viewer at the same scale (needs network; scroll to zoom, drag to pan).',
-    get tonight() { return `Airmass at Las Campanas on the night of ${nightSpan()}. Gray: outside the observing window (${hm(N.t_start)}–${hm(N.t_end)} ${N.tz}; change it with the night button at the top right). Dotted: nautical twilight. Thick line: airmass < ${N.x_max} inside the window. Blue: best slot for the full MIKE exposure at S/N ${N.snr}. Red line: now. Add ?t=23.5 to the URL to simulate the clock.`; },
+    get tonight() { return `Airmass (left) and elevation (right) at Las Campanas on the night of ${nightSpan()}. Gray: outside the observing window (${hm(N.t_start)}–${hm(N.t_end)} ${N.tz}; change it with the night button at the top right). Dotted: nautical twilight. Thick line: airmass < ${N.x_max} inside the window. Blue: best slot for the full MIKE exposure at S/N ${N.snr}. Red line: now. Add ?t=23.5 to the URL to simulate the clock.`; },
     est: 'Top: probability that [Fe/H] is below each threshold, from Stage 1 (one classifier per threshold) and TabICL. Rows: point estimates with 16–84% or ±1σ bars. Our models were never trained on these stars. "≤" marks a value at a model floor.',
     knn: 'The 30 labeled stars most similar to this one in Stage 1 P(<−3), Teff, log g, G and E(B−V), with out-of-fold scores. The fraction below −3 is an empirical purity estimate for stars that look like this one.',
     kiel: 'Background: labeled training stars (gray: [Fe/H] > −1.5; blue, darker = lower [Fe/H], down to −3.5). Star: Stage 0 Teff and log g from the XP spectrum. Square: AllTheStars v0.2B. Lines: BaSTI 12 Gyr isochrones at [Fe/H] −3.2 (solid) and −2.5 (dashed).',
