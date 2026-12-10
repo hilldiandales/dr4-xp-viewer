@@ -65,7 +65,7 @@
   // low-precision formulas (vs astropy for Dec 10: sun altitude within 0.01°, LST within 1 s).
   const RAD = Math.PI / 180, SITE = { lat: M.night.lat, lon: M.night.lon };
   const PHI = SITE.lat * RAD;
-  const N = { x_max: M.night.x_max || 2, dt: 2 / 60, lst: [], sun: [] };
+  const N = { x_max: 1.5, dt: 2 / 60, lst: [], sun: [] };
   let HG = [], NG = 0;
   // start: 'twi' | 'mid' | h after local midnight; len: 'mid' | 'twi' | hours; end (h, optional) overrides len.
   // Default = Dec 10 allocation: nautical twilight to 01:32 CLST (Carnegie's 04:32 UT handover, 4 min before the twilight midpoint).
@@ -312,7 +312,7 @@
   }
   const levelOf = a => a.some(x => x.st === 'bad') ? 'bad' : a.length ? 'warn' : 'good';
   const ALERTS = new Map(STARS.map(s => [s.id, alertsOf(s)]));
-  const noObsText = s => N.t_end <= N.t_start ? 'The observing window is empty.' : s.obs.win_h > 0 ? `Needs ${num(s.obs.wall_h, 1)} h at airmass < 2; the longest window is ${num(s.obs.win_h, 1)} h.` : `Never below airmass 2 between ${hm(N.t_start)} and ${hm(N.t_end)}.`;
+  const noObsText = s => N.t_end <= N.t_start ? 'The observing window is empty.' : s.obs.win_h > 0 ? `Needs ${num(s.obs.wall_h, 1)} h at airmass < ${N.x_max}; the longest window is ${num(s.obs.win_h, 1)} h.` : `Never below airmass ${N.x_max} between ${hm(N.t_start)} and ${hm(N.t_end)}.`;
 
   // ------------------------------------------------------------------------------------------------ spectrum chart
   const BANDS_STAR = [[385, 405, 'Ca II H&K'], [425, 435, 'CH G band'], [481, 491, 'Hβ'], [500, 550, 'normalization', 2]];
@@ -589,7 +589,7 @@
       svg.append('line').attr('x1', x(t)).attr('x2', x(t)).attr('y1', m.t).attr('y2', H - m.b).attr('stroke', css('--now')).attr('stroke-width', 1.5);
       svg.append('text').attr('x', x(t) + 4).attr('y', m.t + 10).style('fill', css('--now')).text('now');
     }
-    svg.append('text').attr('x', W - m.r - 4).attr('y', y(N.x_max) - 5).attr('text-anchor', 'end').style('fill', s.obs.fits ? css('--ink3') : css('--bad')).text('airmass 2');
+    svg.append('text').attr('x', W - m.r - 4).attr('y', y(N.x_max) - 5).attr('text-anchor', 'end').style('fill', s.obs.fits ? css('--ink3') : css('--bad')).text(`airmass ${N.x_max}`);
     const vl = svg.append('line').attr('class', 'xh').attr('y1', m.t).attr('y2', H - m.b).attr('stroke', css('--ink3')).style('display', 'none');
     svg.append('rect').attr('x', m.l).attr('y', m.t).attr('width', W - m.l - m.r).attr('height', H - m.b - m.t).attr('fill', 'transparent')
       .on('pointermove', e => {
@@ -882,7 +882,7 @@
   const TXT = {
     spec: 'Gaia DR4 XP spectrum sampled with GaiaXPy, normalized to the median flux at 500–550 nm. Shaded: ±1σ (diagonal errors only; neighboring wavelengths are strongly correlated). Colored lines: high-resolution reference stars (not carbon-enhanced) with similar Teff, log g and E(B−V). The lower panel shows (star − reference)/σ for the two references that bracket the model [Fe/H]. Drag or scroll to zoom; double-click to reset.',
     sky: 'Legacy Survey DR10 (DR9 if no DR10) g, r, z image, 30″ × 30″ (±15″), north up, east left. The MIKE slit is 0.7″ wide and 5″ long. Yellow circles: Gaia DR4 sources with ΔG < 6 (label = ΔG). "Live" loads the interactive Legacy viewer at the same scale (needs network; scroll to zoom, drag to pan).',
-    get tonight() { return `Airmass at Las Campanas on the night of ${nightSpan()}. Gray: outside the observing window (${hm(N.t_start)}–${hm(N.t_end)} ${N.tz}; change it with the night button at the top right). Dotted: nautical twilight. Thick line: airmass < 2 inside the window. Blue: best slot for the full MIKE exposure at S/N ${N.snr}. Red line: now. Add ?t=23.5 to the URL to simulate the clock.`; },
+    get tonight() { return `Airmass at Las Campanas on the night of ${nightSpan()}. Gray: outside the observing window (${hm(N.t_start)}–${hm(N.t_end)} ${N.tz}; change it with the night button at the top right). Dotted: nautical twilight. Thick line: airmass < ${N.x_max} inside the window. Blue: best slot for the full MIKE exposure at S/N ${N.snr}. Red line: now. Add ?t=23.5 to the URL to simulate the clock.`; },
     est: 'Top: probability that [Fe/H] is below each threshold, from Stage 1 (one classifier per threshold) and TabICL. Rows: point estimates with 16–84% or ±1σ bars. Our models were never trained on these stars. "≤" marks a value at a model floor.',
     knn: 'The 30 labeled stars most similar to this one in Stage 1 P(<−3), Teff, log g, G and E(B−V), with out-of-fold scores. The fraction below −3 is an empirical purity estimate for stars that look like this one.',
     kiel: 'Background: labeled training stars (gray: [Fe/H] > −1.5; blue, darker = lower [Fe/H], down to −3.5). Star: Stage 0 Teff and log g from the XP spectrum. Square: AllTheStars v0.2B. Lines: BaSTI 12 Gyr isochrones at [Fe/H] −3.2 (solid) and −2.5 (dashed).',
@@ -910,7 +910,7 @@
         e.currentTarget.classList.toggle('on'); saveState(); fillRows();
       } }, t === '-' ? '–' : t)), h('span', { class: 'sp' }),
       info(mode === 'dec10'
-        ? `Stars whose full MIKE exposure (S/N ${N.snr} at 4000 Å) fits in one stretch at airmass < 2 between ${hm(N.t_start)} and ${hm(N.t_end)} ${N.tz} on ${nightName()}, in science order. Bar: airmass < 2 window (light) and best slot (dark). Dot: worst alert (red, amber, green). Change the night, window or S/N with the night button at the top right.`
+        ? `Stars whose full MIKE exposure (S/N ${N.snr} at 4000 Å) fits in one stretch at airmass < ${N.x_max} between ${hm(N.t_start)} and ${hm(N.t_end)} ${N.tz} on ${nightName()}, in science order. Bar: airmass < ${N.x_max} window (light) and best slot (dark). Dot: worst alert (red, amber, green). Change the night, window or S/N with the night button at the top right.`
         : `All ${STARS.length} stars in science order (mean percentile of the Stage 1, Stage 2, TabICL and carbon-network scores among ${M.n_pool.toLocaleString('en')} new candidates; ignores observability). Dot: worst alert (red, amber, green). Red ✕: not observable on ${nightName()} (night settings at the top right). Tier, ✓ and ✎ come from the notes panel: the most recent tier anyone set, ✓ if anyone marked the star observed, ✎ if it has written notes.`));
     const rows = h('div', { class: 'rows' });
     const foot = h('div', { class: 'list-foot' }, h('span', { id: 'nrows' }));
@@ -934,7 +934,7 @@
         const dot = h('span', { class: 'dot ' + lv, tip: al.length ? al.map(a => `<span class="dot ${a.st}"></span> ${a.k}`).join('<br>') : 'No alerts' });
         const rr = h('div', { class: 'rr' }, !s.obs.fits ? h('span', { class: 'noobs', tip: `Not observable on ${nightName()}` }, '✕') : null, dot);
         rows.append(h('div', { class: 'row' + (s.id === S.sel[mode] ? ' on' : '') + (stat ? ' done' : ''), 'data-id': s.id, onclick: () => select(s.id) },
-          h('span', { class: 'rk' }, mode === 'dec10' ? s.d10 : s.sci), h('div', null, r1, r2, mode === 'dec10' ? h('div', { class: 'r3', tip: `Airmass < 2 ${hm(s.obs.win[0])}–${hm(s.obs.win[1])} · best slot ${hm(s.obs.slot[0])}–${hm(s.obs.slot[1])}` }, microTimeline(s)) : null), rr));
+          h('span', { class: 'rk' }, mode === 'dec10' ? s.d10 : s.sci), h('div', null, r1, r2, mode === 'dec10' ? h('div', { class: 'r3', tip: `Airmass < ${N.x_max} ${hm(s.obs.win[0])}–${hm(s.obs.win[1])} · best slot ${hm(s.obs.slot[0])}–${hm(s.obs.slot[1])}` }, microTimeline(s)) : null), rr));
       }
       $('#nrows').textContent = `${n} of ${list.length} stars`;
     }
@@ -1005,7 +1005,7 @@
     liveBtn.onclick = () => { S.live = true; liveBtn.classList.add('on'); imgBtn.classList.remove('on'); drawSky(sky, s); };
     const o = s.obs;
     const cap = o.fits
-      ? h('div', { class: 'caption', html: `Best slot <b>${hm(o.slot[0])}–${hm(o.slot[1])}</b> at airmass ${num(o.slot_X)} · ${num(o.wall_h, 1)} h exposure<br>Airmass < 2 from ${hm(o.win[0])} to ${hm(o.win[1])} · transit ${hm(o.transit)}` })
+      ? h('div', { class: 'caption', html: `Best slot <b>${hm(o.slot[0])}–${hm(o.slot[1])}</b> at airmass ${num(o.slot_X)} · ${num(o.wall_h, 1)} h exposure<br>Airmass < ${N.x_max} from ${hm(o.win[0])} to ${hm(o.win[1])} · transit ${hm(o.transit)}` })
       : h('div', { class: 'banner bad', html: `<span>✕</span><span><b>Not observable on ${nightName()}.</b> ${noObsText(s)}</span>` });
     const rowObs = h('div', { class: 'grid2' },
       h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, `Airmass on ${nightName()}`), info(TXT.tonight)), ton, cap),
